@@ -60,7 +60,7 @@ create or replace function storage.foldername(name text) returns text[] language
               else string_to_array(regexp_replace(name, '/[^/]*$', ''), '/') end
 $$;
 grant usage on schema storage to anon, authenticated, service_role;
-grant all on storage.objects, storage.buckets to authenticated, service_role;
+grant all on storage.objects, storage.buckets to anon, authenticated, service_role;
 grant execute on function storage.foldername(text) to anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------- privileges
@@ -70,6 +70,7 @@ grant execute on function storage.foldername(text) to anon, authenticated, servi
 -- real project sees.
 alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
 
 -- pg_net and pg_cron (the daily report). Same names and shapes as Supabase's; nothing leaves the machine.
 -- net.http_post records the request instead of sending it, and a test plays Telegram's reply by inserting

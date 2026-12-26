@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { dmy } from "@/lib/format";
 import { useWs } from "@/components/WorkspaceProvider";
 import { btnGhost, btnPrimary, input } from "@/components/ui";
+import TelegramRecording from "@/components/TelegramRecording";
 
 type Msg = { book: "all" | "temple" | "goshala" | "books"; message: string };
 type Config = { enabled: boolean; telegram_chat_id: string | null; has_token: boolean; token_hint: string | null };
@@ -126,12 +127,12 @@ export default function DailyReport() {
           </details>
           <div className="grid gap-3 md:grid-cols-2">
             <label className="text-xs font-medium text-slate-600">Bot token
-              <input className={`${input} mt-1`} type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)}
+              <input className={`${input} mt-1`} type="password" name="telegram-bot-token" autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)}
                 placeholder={cfg?.has_token ? `Saved (${cfg.token_hint}) — paste a new one to replace it` : "123456789:AAF…"} />
             </label>
             <label className="text-xs font-medium text-slate-600">Group chat id
               <div className="mt-1 flex gap-2">
-                <input className={input} value={chat} onChange={(e) => setChat(e.target.value)} placeholder="-1001234567890" />
+                <input className={input} name="telegram-group" autoComplete="off" value={chat} onChange={(e) => setChat(e.target.value)} placeholder="-1001234567890" />
                 <button className={`${btnGhost} shrink-0`} onClick={findGroup} disabled={!!busy}>{busy === "find" ? "Looking…" : "Find my group"}</button>
               </div>
             </label>
@@ -156,6 +157,8 @@ export default function DailyReport() {
           {(!cfg?.has_token || !cfg?.telegram_chat_id) && <p className="text-xs text-slate-500">Save the bot token and group chat id to send.</p>}
         </section>
       )}
+
+      {canManage && <TelegramRecording key={`${ws.id}|${cfg?.has_token}`} ready={!!cfg?.has_token && !!cfg?.telegram_chat_id} />}
 
       {canManage && (
         <section className={card} aria-label="Sent">

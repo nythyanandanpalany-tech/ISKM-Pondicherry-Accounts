@@ -25,6 +25,8 @@ export async function POST(req: Request) {
   }
   if (!body.ok) {
     const why = body.description ?? "Telegram refused the request";
+    // Telegram answers getUpdates only while nothing else receives the bot's messages.
+    if (/webhook/i.test(why)) return Response.json({ ok: false, error: "This bot is recording from a group already. Stop recording first to look for another group." }, { status: 400 });
     return Response.json({ ok: false, error: /unauthorized|not found/i.test(why) ? "Telegram does not recognise this bot token." : why }, { status: 400 });
   }
   const chats = new Map<string, { id: string; title: string; type: string }>();

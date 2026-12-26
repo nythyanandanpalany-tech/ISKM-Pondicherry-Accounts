@@ -11,7 +11,8 @@ Sample screens are in `docs/sample/`.
 The browser talks to Postgres directly through Supabase's API. There is no backend of our own to host: every
 permission rule lives in the database as **row level security** (`supabase/schema.sql`), so a signed-in sevak can only
 ever read and write what their role in that workspace allows. The server-side routes are `/api/keepalive`, a daily
-ping that stops Supabase pausing an idle free project, and `/api/telegram/chats`, which finds the Telegram group a new bot was added to.
+ping that stops Supabase pausing an idle free project, `/api/telegram/chats`, which finds the Telegram group a new bot was added to,
+and `/api/telegram/webhook`, which receives the group's messages (below).
 
 ## Try it locally
 
@@ -97,10 +98,11 @@ from the server.
   `20260101000007_week_settlement.sql` adds the weekly settlement (cash counts and settled weeks). Run it after the books one.
   `20260101000008_roles.sql` adds users and roles — super admin, main accountant, entry user, full view (below).
   `20260101000009_daily_report.sql` adds the 3:30 AM Telegram report (below); it switches on pg_cron and pg_net.
-  `20260101000010_chart_logs_main_admin.sql` adds the chart of accounts, the main super admin and the activity log. Run it last.
+  `20260101000010_chart_logs_main_admin.sql` adds the chart of accounts, the main super admin and the activity log.
+  `20260101000011_telegram_recording.sql` adds recording from the Telegram group (below). Run it last.
 - `supabase/tests/` — the policy tests. `npm run test:rls` applies the schema to a scratch database on any PostgreSQL
   you point it at (`PGHOST`/`PGPORT`/`PGUSER`) and asserts that each role can do exactly what it should and nothing
-  more — 329 checks, including voucher numbering, the books, the weekly settlement, users and roles, the daily report, the chart of accounts, the main super admin and the activity log. No Docker or Supabase account needed. See `supabase/tests/README.md`.
+  more — 378 checks, including voucher numbering, the books, the weekly settlement, users and roles, the daily report, recording from Telegram, the chart of accounts, the main super admin and the activity log. No Docker or Supabase account needed. See `supabase/tests/README.md`.
 
 ## Branding & look (ISKM Pondicherry)
 
@@ -275,6 +277,25 @@ It runs entirely in Supabase (`supabase/migrations/20260101000009_daily_report.s
 **Setting it up (last step of the build order).** In Telegram, ask **@BotFather** for a new bot, *ISKM Pondicherry Reporting*, add it
 to the group and send any message there. Then, as an owner or admin: Daily report → paste the token → **Find my group** → **Send a
 test message** → tick *Send automatically* → **Save**. **Send … now** resends any day by hand.
+
+## Recording from Telegram
+
+Bills and payments posted in the group become entries. For each one the bot answers with a card — expense or income, amount, head,
+how it was paid, date, photo — asks for whatever is missing with buttons, warns if the same amount and date is already recorded, and
+makes the entry when **Save** is pressed. The entry belongs to the person who posted it and gets its voucher number as usual.
+
+- `supabase/migrations/20260101000011_telegram_recording.sql` — the rules. Telegram's messages reach the app at
+  `/api/telegram/webhook` with a secret that only Telegram and the database know; the webhook holds no database key of its own and
+  hands that secret to the `tg_*` functions, which refuse everything without it. Photos go to the `receipts` bucket, at a path the
+  database hands out for that one entry. It also closes the internal functions of earlier migrations to the API.
+- `lib/telegram/parse.ts` — reads a message with plain rules (no AI service). It does not read the text inside a photo: the amount
+  has to be written, as the caption or in answer to the bot.
+- `lib/telegram/bot.ts` — the conversation.
+
+**Setting it up**, after the daily report's bot works: run the migration, make the bot an **administrator** of the group (otherwise
+Telegram hides ordinary messages from it), then Daily report → *Recording from the group* → **Start recording**, and match each
+Telegram name to a user of the app. A bot records into one workspace at a time. Another centre first changes `app_url` in
+`private.app_settings` to its own address. Journals, unpaid bills and own-pocket claims are still entered in the app.
 
 ## Weekly settlement
 
