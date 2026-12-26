@@ -13,8 +13,8 @@
 -- ---------------------------------------------------------------- harness
 create table if not exists t_results (n serial primary key, name text, pass boolean, detail text);
 truncate t_results restart identity;
-grant insert, select on t_results to authenticated;
-grant usage, select on sequence t_results_n_seq to authenticated;
+grant insert, select on t_results to authenticated, anon;
+grant usage, select on sequence t_results_n_seq to authenticated, anon;
 
 -- A scalar query's answer must equal `want`.
 create or replace function t_eq(p_name text, p_sql text, p_want text) returns void language plpgsql as $$
@@ -820,6 +820,95 @@ select t_eq('  ...every voucher kept its number and now sits under Miscellaneous
   'select count(*) from t_merge m join entries e using (id) where e.voucher_no is not distinct from m.voucher_no and (select name from categories where id in (e.category_id, e.dr_category_id) limit 1) = ''Miscellaneous''', :'n_merge');
 select t_eq('  ...and the merge is logged', 'select count(*) from activity_log where summary like ''Merged head Test Cat into Miscellaneous (%''', '1');
 
+-- ================================================================ recording from Telegram
+\set as_anon 'reset role; set request.jwt.claims = ''{}''; set role anon;'
+-- What the site's public key alone must never do: Supabase grants new functions to anon by name.
+:as_anon
+select t_deny('signed out, nobody can read a day''s money through the report''s inner function', 'select _daily_report_text(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', current_date, ''all'')');
+select t_deny('  ...nor make the bot say something', 'select _telegram_send(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', ''hi'')');
+select t_deny('  ...nor run the 3:30 job', 'select run_daily_reports()');
+reset role;
+select t_eq('no internal function is open to the API',
+  'select string_agg(p.proname, '', '') from pg_proc p where p.pronamespace = ''public''::regnamespace and p.proname like ''\_%'' and (has_function_privilege(''anon'', p.oid, ''execute'') or has_function_privilege(''authenticated'', p.oid, ''execute''))', null);
+
+:as_owner
+select t_allow('the owner saves the bot and group', 'select set_daily_report(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', false, ''-1001234567890'', ''123456789:AAEabcdefghijklmnopqrstuvwxyz012345wxyz'')');
+:as_accountant
+select t_deny('the accountant cannot switch recording on', 'select set_telegram_recording(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', true)');
+:as_owner
+select t_allow('the owner can', 'select set_telegram_recording(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', true)');
+select t_eq('  ...and it says so', 'select enabled from telegram_recording_status(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'')', 'true');
+select t_deny('  ...but cannot read the secret', 'select secret from private.telegram_hooks');
+select t_deny('  ...nor act as the webhook', 'select tg_session(''x'', 1, 1, ''x'')');
+reset role;
+select secret as k from private.telegram_hooks where workspace_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' \gset
+select t_eq('Telegram is told where to deliver, with the secret, one message at a time',
+  'select concat_ws('' '', split_part(url, ''/'', 5), body->>''url'', body->>''secret_token'' = (select secret from private.telegram_hooks), body->>''max_connections'', body->>''drop_pending_updates'') from net.http_request_queue order by id desc limit 1',
+  'setWebhook https://iskm-pondicherry-accounts.vercel.app/api/telegram/webhook t 1 true');
+
+:as_anon
+select t_deny('a wrong secret gets nothing', 'select tg_session(repeat(''0'', 64), -1001234567890, 501, ''Esha'')');
+select t_eq('a message from another chat is ignored', format('select tg_session(%L, -42, 501, ''Esha'')', :'k'), null);
+select t_eq('someone not allowed yet is known, but given no heads or people', format('select (s->>''user'') is null and not s ? ''heads'' and not s ? ''people'' from tg_session(%L, -1001234567890, 501, ''Esha'') s', :'k'), 'true');
+select t_deny('  ...and cannot record', format('select tg_draft_new(%L, 501, 1, 0, null)', :'k'));
+:as_editor
+select t_deny('an entry user cannot allow anyone', 'select set_telegram_person(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', 501, ''33333333-3333-3333-3333-333333333333'')');
+select t_eq('  ...nor see who is in the group', 'select count(*) from telegram_people', '0');
+:as_owner
+select t_deny('a viewer cannot be allowed to record', 'select set_telegram_person(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', 501, ''55555555-5555-5555-5555-555555555555'')');
+select t_deny('nor someone outside the workspace', 'select set_telegram_person(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', 501, ''66666666-6666-6666-6666-666666666666'')');
+select t_allow('the owner allows an entry user', 'select set_telegram_person(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', 501, ''33333333-3333-3333-3333-333333333333'')');
+select t_eq('  ...which is logged', 'select count(*) from activity_log where area = ''Telegram'' and summary like ''Esha on Telegram may record as %''', '1');
+
+:as_anon
+select tg_session(:'k', -1001234567890, 502, 'Stranger') is null as _ \gset
+select (tg_draft_new(:'k', 501, 10, 0, null)->>'id') as d \gset
+select t_eq('the same message makes one draft: until the bot has answered it is the same one', format('select tg_draft_new(%L, 501, 10, 0, null)->>''id''', :'k'), :'d');
+select t_allow('its details are filled in', format('select tg_draft_set(%L, 501, %s, ''{"amount": 777, "bot_message_id": 11, "note": "Fodder"}'')', :'k', :'d'));
+select t_eq('  ...and after the bot answered, a repeat makes nothing', format('select tg_draft_new(%L, 501, 10, 0, null)', :'k'), null);
+select t_deny('it cannot be saved with things missing', format('select tg_draft_save(%L, 501, %s)', :'k', :'d'));
+select t_deny('a head of the other kind is refused', format('select tg_draft_set(%L, 501, %s, ''{"category_id": "c0000000-0000-0000-0000-0000000000d1"}'')', :'k', :'d'));
+select t_deny('a future date is refused', format('select tg_draft_set(%L, 501, %s, ''{"entry_date": "2099-01-01"}'')', :'k', :'d'));
+select t_eq('whose it is and whether it is saved cannot be set', format('select concat_ws('' '', x->>''posted_by'', x->>''status'') from tg_draft_set(%L, 501, %s, ''{"posted_by": "11111111-1111-1111-1111-111111111111", "status": "saved", "bill_path": "x/y.jpg"}'') x', :'k', :'d'), '33333333-3333-3333-3333-333333333333 open');
+select t_deny('someone not allowed cannot press its buttons', format('select tg_draft_save(%L, 502, %s)', :'k', :'d'));
+select t_deny('a photo cannot be stored before the database gives it a place', 'insert into storage.objects (bucket_id, name) values (''receipts'', ''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/x.jpg'')');
+select t_allow('head, payment and photo', format('select tg_draft_set(%L, 501, %s, ''{"category_id": "c0000000-0000-0000-0000-0000000000a1", "payment_mode": "Cash", "bill_file": {"id": "F1", "ext": "jpg"}}'')', :'k', :'d'));
+select t_deny('it cannot be saved before the photo has a place', format('select tg_draft_save(%L, 501, %s)', :'k', :'d'));
+select (tg_draft_paths(:'k', 501, :d)->>'bill_path') as path \gset
+select t_allow('the photo goes to the place given', format('insert into storage.objects (bucket_id, name) values (''receipts'', %L)', :'path'));
+select t_eq('signed out, nobody can read it back', 'select count(*) from storage.objects', '0');
+select t_eq('saving makes a numbered voucher', format('select (tg_draft_save(%L, 501, %s)->>''voucher'') ~ ''/CV/\d\d/V\d+$''', :'k', :'d'), 'true');
+select t_eq('  ...pressing Save again makes no second one', format('select tg_draft_save(%L, 501, %s)->>''status''', :'k', :'d'), 'saved');
+select t_deny('  ...and no more photos can be put there', format('insert into storage.objects (bucket_id, name) values (''receipts'', %L)', :'path'));
+reset role;
+select t_eq('the entry is as posted, in the poster''s name', 'select count(*) || '' '' || string_agg(concat_ws('' '', type, amount, payment_mode, note, receipt_available, created_by), '''') from entries where amount = 777', '1 expense 777.00 Cash Fodder t 33333333-3333-3333-3333-333333333333');
+select t_eq('  ...with the bill', format('select bill_path = %L from entries where amount = 777', :'path'), 'true');
+select t_eq('  ...and the log says who added it', 'select actor from activity_log where area = ''Entries'' and summary like ''%₹777%''', '33333333-3333-3333-3333-333333333333');
+
+:as_owner
+select t_allow('a member who lost the right to add entries', 'update members set role = ''viewer'' where user_id = ''33333333-3333-3333-3333-333333333333'' and workspace_id = ''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa''');
+:as_anon
+select t_deny('  ...can no longer record from Telegram', format('select tg_draft_new(%L, 501, 20, 0, null)', :'k'));
+:as_owner
+select t_allow('(put back)', 'update members set role = ''editor'' where user_id = ''33333333-3333-3333-3333-333333333333'' and workspace_id = ''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa''');
+select t_allow('a new bot token connects again', 'select set_daily_report(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', false, ''-1001234567890'', ''987654321:AAEabcdefghijklmnopqrstuvwxyz012345wxyz'')');
+:as_anon
+select t_deny('  ...and the old secret stops working', format('select tg_session(%L, -1001234567890, 501, ''Esha'')', :'k'));
+reset role;
+select secret as k from private.telegram_hooks \gset
+:as_anon
+select t_allow('  ...while the new one works', format('select tg_session(%L, -1001234567890, 501, ''Esha'')', :'k'));
+select t_allow('the group''s id can change', format('select tg_group_moved(%L, -1001234567890, -1009999999999)', :'k'));
+reset role;
+select t_eq('  ...and is followed', 'select telegram_chat_id from report_settings where workspace_id = ''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa''', '-1009999999999');
+-- Another workspace with the same bot (Telegram would silently take the first one's messages away).
+insert into private.report_secrets (workspace_id, telegram_token) values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '987654321:AAEabcdefghijklmnopqrstuvwxyz012345wxyz') on conflict (workspace_id) do update set telegram_token = excluded.telegram_token;
+insert into report_settings (workspace_id, telegram_chat_id) values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '-100222') on conflict (workspace_id) do update set telegram_chat_id = excluded.telegram_chat_id;
+:as_super
+select t_deny('one bot cannot record into two workspaces', 'select set_telegram_recording(''bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'', true)');
+-- Recording stays on here, so that deleting the workspace below is tested with it on.
+
+reset role;
 select t_eq('the workspace has history to lose', 'select count(*) > 0 from entry_log where workspace_id = ''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa''', 'true');
 :as_owner
 select t_allow('the owner may delete the workspace',

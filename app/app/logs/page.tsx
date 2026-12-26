@@ -8,7 +8,7 @@ type Log = {
   id: number; at: string; actor: string | null; actor_name: string | null; workspace_id: string | null; workspace_name: string | null;
   area: string; action: string; summary: string; details: Record<string, unknown> | null;
 };
-const AREAS = ["Entries", "Heads", "People", "Members & roles", "Users", "Sign-in", "Workspace", "Bank", "Books setup", "Weekly settlement", "Daily report", "Store"];
+const AREAS = ["Entries", "Heads", "People", "Members & roles", "Users", "Sign-in", "Workspace", "Bank", "Books setup", "Weekly settlement", "Daily report", "Telegram", "Store"];
 const PAGE = 100;
 const card = "rounded-lg border border-slate-200 bg-surface shadow-card";
 const show = (v: unknown) => v === null || v === undefined || v === "" ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v);

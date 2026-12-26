@@ -3,7 +3,8 @@
 //
 //   /rest/v1/*   -> PostgREST, which enforces the real row level security from supabase/schema.sql
 //   /auth/v1/*   -> sign-in, session, user (a few fixed test people; see fixtures.mjs)
-//   /storage/v1  -> not needed by these tests (no photos are uploaded)
+//   /storage/v1  -> uploads only: the storage policies decide (see `upload` in stack.mjs), the bytes are not kept
+//   /bot<token>/ -> Telegram: answers the few methods the app calls and remembers what was sent (GET /__telegram)
 //
 // It signs the same kind of JWT Supabase Auth would, with the secret PostgREST is started with, so
 // `auth.uid()` and the policies behave exactly as they do in production. It is a test tool: it knows
@@ -14,7 +15,8 @@ import { PASSWORD, TELEGRAM_TOKEN, USERS } from "./fixtures.mjs";
 
 const b64 = (x) => Buffer.from(typeof x === "string" ? x : JSON.stringify(x)).toString("base64url");
 
-export function startGateway({ port, postgrest, secret }) {
+export function startGateway({ port, postgrest, secret, upload }) {
+  const telegram = [];   // what the app told Telegram, oldest first
   const sign = (payload) => {
     const body = `${b64({ alg: "HS256", typ: "JWT" })}.${b64(payload)}`;
     return `${body}.${crypto.createHmac("sha256", secret).update(body).digest("base64url")}`;
@@ -101,6 +103,23 @@ export function startGateway({ port, postgrest, secret }) {
           { update_id: 1, my_chat_member: { chat: { id: -1009876543210, title: "ISKM Pondicherry Reporting", type: "supergroup" } } },
           { update_id: 2, message: { chat: { id: 42, type: "private", first_name: "Prabhu" }, text: "/start" } },
         ] });
+      }
+
+      // The bot answering in the group (app/api/telegram/webhook).
+      const call = url.pathname.match(/^\/bot([^/]+)\/(\w+)$/);
+      if (call) {
+        if (call[1] !== TELEGRAM_TOKEN) return json(401, { ok: false, description: "Unauthorized" });
+        const body = raw.length ? JSON.parse(raw.toString()) : {};
+        telegram.push({ method: call[2], ...body });
+        if (call[2] === "getFile") return json(200, { ok: true, result: { file_id: body.file_id, file_path: `photos/${body.file_id}.jpg` } });
+        return json(200, { ok: true, result: call[2] === "sendMessage" ? { message_id: 5000 + telegram.length } : true });
+      }
+      if (url.pathname.startsWith("/file/bot")) { res.writeHead(200, { "Content-Type": "image/jpeg" }); return res.end(Buffer.from(`photo ${url.pathname.split("/").pop()}`)); }
+      if (url.pathname === "/__telegram") return json(200, telegram);
+      const put = url.pathname.match(/^\/storage\/v1\/object\/receipts\/(.+)$/);
+      if (put && req.method === "POST") {
+        const claims = verify((req.headers.authorization ?? "").replace(/^Bearer /i, ""));
+        return upload(decodeURIComponent(put[1]), claims) ? json(200, { Key: `receipts/${put[1]}`, Id: "1" }) : json(400, { statusCode: "403", error: "Unauthorized", message: "new row violates row-level security policy" });
       }
 
       return json(404, { message: `the end-to-end stack has no ${url.pathname}` });

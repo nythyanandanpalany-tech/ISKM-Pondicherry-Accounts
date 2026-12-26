@@ -81,6 +81,15 @@ function buildApp(env) {
   if (r.status !== 0) throw new Error(`next build failed:\n${(r.stdout + r.stderr).slice(-4000)}`);
 }
 
+/** Record an upload as whoever sent it, so the storage policies decide. */
+function upload(name, claims) {
+  const role = claims ? "authenticated" : "anon";
+  try {
+    psql(["-d", DB], `set request.jwt.claims = '${JSON.stringify(claims ?? {}).replaceAll("'", "''")}'; set role ${role}; insert into storage.objects (bucket_id, name) values ('receipts', '${name.replaceAll("'", "''")}');`);
+    return true;
+  } catch { return false; }
+}
+
 export async function startStack() {
   prepareDatabase();
   run("postgrest", process.env.POSTGREST_BIN ?? "postgrest", [], {
@@ -90,7 +99,7 @@ export async function startStack() {
     PGRST_DB_PRE_REQUEST: "", PGRST_LOG_LEVEL: "warn",
   });
   await until("PostgREST", async () => (await fetch(`http://127.0.0.1:${PORTS.rest}/`)).ok);
-  const gateway = await startGateway({ port: PORTS.gateway, postgrest: `http://127.0.0.1:${PORTS.rest}`, secret: SECRET });
+  const gateway = await startGateway({ port: PORTS.gateway, postgrest: `http://127.0.0.1:${PORTS.rest}`, secret: SECRET, upload });
 
   const appEnv = {
     NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${PORTS.gateway}`, NEXT_PUBLIC_SUPABASE_ANON_KEY: "e2e-anon-key",
