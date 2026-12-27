@@ -98,11 +98,12 @@ from the server.
   `20260101000007_week_settlement.sql` adds the weekly settlement (cash counts and settled weeks). Run it after the books one.
   `20260101000008_roles.sql` adds users and roles — super admin, main accountant, entry user, full view (below).
   `20260101000009_daily_report.sql` adds the 3:30 AM Telegram report (below); it switches on pg_cron and pg_net.
+  `20260101000012_report_time.sql` lets each workspace choose the report's time, such as 9:00 PM. Run it after the Telegram recording one.
   `20260101000010_chart_logs_main_admin.sql` adds the chart of accounts, the main super admin and the activity log.
   `20260101000011_telegram_recording.sql` adds recording from the Telegram group (below). Run it last.
 - `supabase/tests/` — the policy tests. `npm run test:rls` applies the schema to a scratch database on any PostgreSQL
   you point it at (`PGHOST`/`PGPORT`/`PGUSER`) and asserts that each role can do exactly what it should and nothing
-  more — 378 checks, including voucher numbering, the books, the weekly settlement, users and roles, the daily report, recording from Telegram, the chart of accounts, the main super admin and the activity log. No Docker or Supabase account needed. See `supabase/tests/README.md`.
+  more — 392 checks, including voucher numbering, the books, the weekly settlement, users and roles, the daily report, recording from Telegram, the chart of accounts, the main super admin and the activity log. No Docker or Supabase account needed. See `supabase/tests/README.md`.
 
 ## Branding & look (ISKM Pondicherry)
 
@@ -270,13 +271,15 @@ the amount under each head, then donors' names with amounts. A day, or a book, w
 It runs entirely in Supabase (`supabase/migrations/20260101000009_daily_report.sql`), so no server has to stay awake:
 
 - `daily_report_messages()` writes the text; the screen's preview and the scheduled send use the same function.
-- **pg_cron** runs `run_daily_reports()` at 22:00 UTC = **03:30 IST** and reports on the previous India day, once per day and book.
+- **pg_cron** runs `run_daily_reports()` every half hour. It sends for the workspaces whose time (`report_settings.send_at`, India time, 3:30 AM
+  unless changed) has just come, once per day and book. Before noon it reports on the previous day; from noon on, on that day
+  (`supabase/migrations/20260101000012_report_time.sql`).
 - **pg_net** posts each message to Telegram's `sendMessage`. Telegram's reply is shown under *Sent* (delivered, or why not).
 - The bot token is kept in the `private` schema, which the API cannot reach; the screen can replace it but only ever shows a hint.
 
 **Setting it up (last step of the build order).** In Telegram, ask **@BotFather** for a new bot, *ISKM Pondicherry Reporting*, add it
 to the group and send any message there. Then, as an owner or admin: Daily report → paste the token → **Find my group** → **Send a
-test message** → tick *Send automatically* → **Save**. **Send … now** resends any day by hand.
+test message** → tick *Send automatically* and choose the time → **Save**. **Send … now** resends any day by hand.
 
 ## Recording from Telegram
 

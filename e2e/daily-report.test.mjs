@@ -158,24 +158,37 @@ test("'Send this day now' sends the four messages exactly as previewed", async (
   assert.equal(sent(before), ["all", "temple", "goshala", "books"].map((b) => textOf(b)).join("\n=====\n"));
 });
 
+const JOB = "select run_daily_reports(((now() at time zone 'Asia/Kolkata')::date + time '03:30') at time zone 'Asia/Kolkata')";
+
 test("the 3:30 job sends yesterday once, only the books that had entries, and shows Telegram's refusals", async () => {
-  assert.equal(sql("select schedule || ' ' || command from cron.job where jobname = 'daily-report-mangalarti'"), "0 22 * * * select public.run_daily_reports()");
+  assert.equal(sql("select schedule || ' ' || command from cron.job where jobname = 'daily-report-mangalarti'"), "0,30 * * * * select public.run_daily_reports()");
   const yesterday = sql("select ((now() at time zone 'Asia/Kolkata')::date - 1)::text");
   sql(`insert into entries (workspace_id, type, entry_date, amount, category_id, person_id, payment_mode, created_by) values
     ${entry("income", yesterday, 1001, CAT.donation, PERSON.ramesh)}`);
   const before = lastId();
-  assert.equal(sql("select run_daily_reports()"), "2", "all books + Temple; Goshala and Books had nothing");
+  assert.equal(sql(JOB), "2", "all books + Temple; Goshala and Books had nothing");
   assert.equal(sent(before), [textOf("all", yesterday), textOf("temple", yesterday)].join("\n=====\n"));
   assert.match(textOf("all", yesterday), /Total income: ₹1,001\nTotal expense: ₹0/);
-  assert.equal(sql("select run_daily_reports()"), "0", "never twice");
+  assert.equal(sql(JOB), "0", "never twice");
 
   sql(`insert into net._http_response (id, status_code, content) values
     (${before + 1}, 200, '{"ok":true}'), (${before + 2}, 403, '{"ok":false,"description":"Forbidden: bot was kicked from the group chat"}')`);
   await page.reload();
   const log = page.getByRole("region", { name: "Sent" });
   await log.getByText("✗ Forbidden: bot was kicked from the group chat").waitFor();
-  const rows = await log.locator("tbody tr").filter({ hasText: "3:30 AM" }).allTextContents();
+  const rows = await log.locator("tbody tr").filter({ hasText: "Automatic" }).allTextContents();
   assert.equal(rows.length, 2);
+});
+
+test("the report can go out in the evening instead", async () => {
+  const tg = page.getByRole("region", { name: "Telegram" });
+  await tg.getByLabel(/Time to send/).selectOption("21:00");
+  await tg.getByText(/Reports on that same day/).waitFor();
+  await tg.getByRole("button", { name: "Save", exact: true }).click();
+  assert.equal(await status(), "Saved. The report will go out every day at 9:00 PM.");
+  await tg.getByTestId("report-state").getByText("On — sends daily at 9:00 PM").waitFor();
+  assert.equal(sql(`select send_at from report_settings where workspace_id = '${WS}'`), "21:00:00");
+  assert.equal(sql(JOB), "0", "not at 3:30 any more");
 });
 
 test("switched off, the 3:30 job sends nothing; the token can be removed", async () => {
@@ -184,7 +197,7 @@ test("switched off, the 3:30 job sends nothing; the token can be removed", async
   await tg.getByRole("button", { name: "Save", exact: true }).click();
   assert.equal(await status(), "Saved. The daily report is switched off.");
   sql("delete from report_deliveries where kind = 'scheduled'");
-  assert.equal(sql("select run_daily_reports()"), "0");
+  assert.equal(sql(JOB), "0");
   await tg.getByRole("button", { name: "Remove token" }).click();
   assert.equal(await status(), "Bot token removed; the daily report is off.");
   assert.equal(sql(`select count(*) from private.report_secrets where workspace_id = '${WS}'`), "0");
