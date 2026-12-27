@@ -2,6 +2,10 @@
 // on). The secret in the header proves it is Telegram; the database checks it on every call, and is where the rules are.
 import { createClient } from "@supabase/supabase-js";
 import { handleUpdate, Refused, Unreachable, type Deps, type Update } from "@/lib/telegram/bot";
+import { readPhoto } from "@/lib/telegram/read";
+
+/** Reading a photo takes several seconds, and longer when it has to be tried again. */
+export const maxDuration = 60;
 
 const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", heic: "image/heic", pdf: "application/pdf" };
 
@@ -19,8 +23,17 @@ function deps(url: string, anonKey: string): Deps {
     if (!j.ok) { console.error(`telegram ${method}: ${j.description}`); return null; }
     return j.result;
   };
+  const download = async (token: string, fileId: string) => {
+    const f = await telegram<{ file_path?: string }>(token, "getFile", { file_id: fileId });
+    const r = f?.file_path ? await fetch(`${base}/file/bot${token}/${f.file_path}`, { cache: "no-store" }).catch(() => null) : null;
+    return r?.ok ? r.arrayBuffer() : null;
+  };
   return {
     telegram,
+    ...(process.env.ANTHROPIC_API_KEY ? { read: async (token, file, books) => {
+      const data = await download(token, file.id);
+      return data && readPhoto(data, file.ext, books);
+    } } satisfies Pick<Deps, "read"> : {}),
     rpc: async (name, args) => {
       const { data, error, status } = await db.rpc(name, args);
       if (!error) return data;
@@ -31,11 +44,9 @@ function deps(url: string, anonKey: string): Deps {
     },
     store: async (token, fileId, path) => {
       const failed = new Refused("The photo could not be saved, so nothing is recorded yet. Please press Save again.");
-      const f = await telegram<{ file_path?: string }>(token, "getFile", { file_id: fileId });
-      if (!f?.file_path) throw failed;
-      const r = await fetch(`${base}/file/bot${token}/${f.file_path}`, { cache: "no-store" }).catch(() => null);
-      if (!r?.ok) throw failed;
-      const { error } = await db.storage.from("receipts").upload(path, await r.arrayBuffer(), { contentType: TYPES[path.split(".").pop() ?? ""] ?? "image/jpeg" });
+      const data = await download(token, fileId);
+      if (!data) throw failed;
+      const { error } = await db.storage.from("receipts").upload(path, data, { contentType: TYPES[path.split(".").pop() ?? ""] ?? "image/jpeg" });
       // Already there: an earlier Save stored the photo and stopped before the entry.
       if (error && !/exists|duplicate/i.test(error.message)) { console.error(`photo: ${error.message}`); throw failed; }
     },

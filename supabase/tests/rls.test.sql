@@ -694,15 +694,17 @@ select t_eq('  ...it went to Telegram''s sendMessage with the bot token, to the 
 
 -- The 3:30 job, as pg_cron runs it.
 select count(*) as q0 from net.http_request_queue \gset
-select t_eq('the job is scheduled for 22:00 UTC, which is 3:30 in India',
-  'select schedule || '' '' || command from cron.job where jobname = ''daily-report-mangalarti''', '0 22 * * * select public.run_daily_reports()');
-select t_eq('the job sends yesterday''s four messages', 'select run_daily_reports()', '4');
+select ((now() at time zone 'Asia/Kolkata')::date + time '03:30') at time zone 'Asia/Kolkata' as at330 \gset
+select t_eq('the job looks every half hour',
+  'select schedule || '' '' || command from cron.job where jobname = ''daily-report-mangalarti''', '0,30 * * * * select public.run_daily_reports()');
+select t_eq('the job sends yesterday''s four messages', format('select run_daily_reports(%L)', :'at330'), '4');
+select t_eq('  ...not before its time', format('select run_daily_reports(%L::timestamptz - interval ''1 minute'')', :'at330'), '0');
 select t_eq('  ...in order: all books, Temple, Goshala, Books',
   format('select string_agg((body->>''text'' like ''%%· '' || b || E''\n%%'')::text, '','' order by n) from (select body, row_number() over (order by id) n from net.http_request_queue where id > %s) q join unnest(array[''All books'',''Temple'',''Goshala'',''Books'']) with ordinality u(b, n) using (n)', :q0),
   'true,true,true,true');
 select t_eq('  ...and the first one is the all-books report, word for word',
   format('select (body->>''text'') = (select message from daily_report_messages(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', %L) where book = ''all'') from net.http_request_queue where id = %s + 1', :'dr_day', :q0), 'true');
-select t_eq('running it again sends nothing twice', 'select run_daily_reports()', '0');
+select t_eq('running it again sends nothing twice', format('select run_daily_reports(%L)', :'at330'), '0');
 :as_owner
 select t_eq('"send this day now" sends it again on purpose', format('select send_daily_report_now(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', %L)', :'dr_day'), '4');
 :as_editor
@@ -721,7 +723,27 @@ select t_eq('the accountant cannot read the delivery log', 'select count(*) from
 select t_allow('switching it off', 'select set_daily_report(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', false, ''-1001234567890'')');
 reset role;
 delete from report_deliveries where kind = 'scheduled';
-select t_eq('  ...stops the 3:30 job sending', 'select run_daily_reports()', '0');
+select t_eq('  ...stops the 3:30 job sending', format('select run_daily_reports(%L)', :'at330'), '0');
+
+-- An evening report closes the same day.
+:as_owner
+select t_deny('a time off the half hour is refused', 'select set_daily_report(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', true, ''-1001234567890'', null, ''21:10'')');
+select t_allow('the owner moves the report to 9 PM', 'select set_daily_report(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', true, ''-1001234567890'', null, ''21:00'')');
+select t_allow('saving without a time keeps it', 'select set_daily_report(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', true, ''-1001234567890'')');
+select t_eq('  ...still 9 PM', 'select send_at from report_settings where workspace_id = ''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa''', '21:00:00');
+select t_deny('the owner cannot run the job at a time of their choosing', 'select run_daily_reports(now())');
+select t_allow('the test message', 'select send_daily_report_test(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'')');
+reset role;
+select t_eq('  ...says when it comes', 'select body->>''text'' like ''%every day at 9:00 PM with that day''''s income%'' from net.http_request_queue order by id desc limit 1', 'true');
+select t_eq('nothing goes out at 3:30 any more', format('select run_daily_reports(%L)', :'at330'), '0');
+select t_eq('at 9 PM the day itself is sent', format('select run_daily_reports((%L::date + time ''21:00'') at time zone ''Asia/Kolkata'')', :'dr_day'), '4');
+select t_eq('  ...with that day''s date', 'select string_agg(distinct report_date::text, '','') from report_deliveries where kind = ''scheduled''', :'dr_day');
+select t_eq('  ...once', format('select run_daily_reports((%L::date + time ''21:29'') at time zone ''Asia/Kolkata'')', :'dr_day'), '0');
+select t_eq('  ...and the log does not say 3:30', 'select count(*) from activity_log where summary like ''%3:30%''', '0');
+:as_owner
+select t_allow('  ...back to normal', 'select set_daily_report(''aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'', false, ''-1001234567890'', null, ''03:30'')');
+reset role;
+delete from report_deliveries where kind = 'scheduled';
 
 -- ================================================================ the main super admin
 reset role;
