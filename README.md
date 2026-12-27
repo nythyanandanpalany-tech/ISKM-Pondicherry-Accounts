@@ -292,8 +292,11 @@ makes the entry when **Save** is pressed. The entry belongs to the person who po
   `/api/telegram/webhook` with a secret that only Telegram and the database know; the webhook holds no database key of its own and
   hands that secret to the `tg_*` functions, which refuse everything without it. Photos go to the `receipts` bucket, at a path the
   database hands out for that one entry. It also closes the internal functions of earlier migrations to the API.
-- `lib/telegram/parse.ts` — reads a message with plain rules (no AI service). It does not read the text inside a photo: the amount
-  has to be written, as the caption or in answer to the bot.
+- `lib/telegram/parse.ts` — reads what is written, with plain rules (no AI service).
+- `lib/telegram/read.ts` — reads photos of bills and payment screenshots with Claude, when `ANTHROPIC_API_KEY` is set on the server
+  (a paid account at platform.claude.com; the photos are sent there). Each photo of an album becomes its own card, except a bill and
+  the payment for it, which make one. Photos that are not bills are ignored. What is written under a photo wins over what was read.
+  Without the key, or when a photo cannot be read, the bot asks for the amount.
 - `lib/telegram/bot.ts` — the conversation.
 
 **Setting it up**, after the daily report's bot works: run the migration, make the bot an **administrator** of the group (otherwise

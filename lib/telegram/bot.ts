@@ -4,6 +4,7 @@
 // tests replace.
 import { MODES } from "../types";
 import { guessHead, parseCorrection, parseMessage, type Books, type Fields } from "./parse";
+import type { Reading } from "./read";
 
 /** The database refused, with a sentence fit to show. */
 export class Refused extends Error {}
@@ -15,6 +16,8 @@ export type Deps = {
   telegram: <T>(token: string, method: string, body: Record<string, unknown>) => Promise<T | null>;
   /** Copy a file from Telegram into the photo store. */
   store: (token: string, fileId: string, path: string) => Promise<void>;
+  /** Read a bill or payment from its photo; null when it could not be read. Absent when no reading service is set up. */
+  read?: (token: string, file: File, books: Books) => Promise<Reading | null>;
 };
 
 type User = { id: number; is_bot?: boolean; first_name?: string; last_name?: string; username?: string };
@@ -111,12 +114,32 @@ const nameOf = (u: User) => [u.first_name, u.last_name].filter(Boolean).join(" "
 /** Where the next photo goes: the bill first, then the payment screenshot. */
 const place = (d: Draft, file: File) => (!d.bill_file ? { bill_file: file } : !d.proof_file ? { proof_file: file } : null);
 
+/** Whether this photo is the other half of the last payment: the bill of a typed one, or the payment for a bill. */
+function belongs(last: Draft, r: Reading | null, sameAlbum: boolean, album: boolean): boolean {
+  if (last.status !== "open" || !last.amount) return false;
+  const same = r?.fields.amount === last.amount;
+  if (!last.bill_file && !last.proof_file) return !album && (!r?.fields.amount || same);
+  if (!sameAlbum || !same) return false;
+  return (r!.kind === "payment" ? !last.proof_file : !last.bill_file) && (!r!.fields.entry_date || r!.fields.entry_date === last.entry_date);
+}
+
 export async function handleUpdate(u: Update, key: string, deps: Deps): Promise<void> {
   if (u.callback_query) return pressed(u.callback_query, key, deps);
   if (u.message) return posted(u.message, key, deps);
 }
 
-async function posted(m: Message, key: string, { rpc, telegram }: Deps) {
+/** The payment as written, with the gaps filled from the photo. */
+function written(f: Fields, seen: Reading | null): Fields {
+  const own = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined)) as Fields;
+  if (!seen) return own;
+  const { category_id, item_id, ...rest } = seen.fields;
+  // Words without an amount count as an expense by default, so there the photo knows better.
+  const type = own.amount || own.type ? own.type ?? "expense" : seen.fields.type;
+  const head = own.category_id || type !== seen.fields.type ? {} : { category_id, item_id };
+  return JSON.parse(JSON.stringify({ ...rest, ...head, ...own, type }));
+}
+
+async function posted(m: Message, key: string, { rpc, telegram, read }: Deps) {
   if (m.migrate_to_chat_id) return void (await rpc("tg_group_moved", { p_key: key, p_from: m.chat.id, p_to: m.migrate_to_chat_id }));
   const file = fileOf(m), text = (m.text ?? m.caption ?? "").trim();
   if (!m.from || m.from.is_bot || m.chat.type === "private" || (!file && !text) || text.startsWith("/")) return;
@@ -148,28 +171,40 @@ async function posted(m: Message, key: string, { rpc, telegram }: Deps) {
       }
     }
 
-    // The other photos of an album arrive as messages of their own, without the caption.
-    const last = s.last;
-    if (last && m.media_group_id && last.media_group === m.media_group_id) {
-      const spot = file && last.status === "open" && place(last, file);
-      if (spot) await refresh(await set(last.id, spot));
-      return;
-    }
+    const last = s.last, album = m.media_group_id ?? null;
     const waiting = last?.status === "open" ? last : null;
     const found = parseMessage(text, s, !!file);
-    // "Vegetables 500", then its bill; or the bill, then "Vegetables 500".
-    if (file && !text && waiting?.amount && !waiting.bill_file && !m.media_group_id) return void (await refresh(await set(waiting.id, { bill_file: file })));
+    let seen: Reading | null = null;
+    if (file && read) {
+      seen = await read(s.token, file, s);
+      if (seen?.kind === "none" && !found.length) return;   // a photo of the deities, not of a bill
+      if (!found.length && last && belongs(last, seen, !!album && last.media_group === album, !!album))
+        return void (await refresh(await set(last.id, seen?.kind === "payment" ? { proof_file: file } : { bill_file: file })));
+    } else {
+      // Without reading, the other photos of an album belong to its first one: they arrive as messages of their own.
+      if (last && album && last.media_group === album) {
+        const spot = file && last.status === "open" && place(last, file);
+        if (spot) await refresh(await set(last.id, spot));
+        return;
+      }
+      // "Vegetables 500", then its bill; or the bill, then "Vegetables 500".
+      if (file && !text && waiting?.amount && !waiting.bill_file && !album) return void (await refresh(await set(waiting.id, { bill_file: file })));
+    }
     if (!file && waiting && !waiting.amount) {
       const [f, more] = found.length ? found : parseMessage(text, s, true);
       if (f && !more) return void (await refresh(await set(waiting.id, f)));
     }
-    const drafts: Fields[] = found.length ? found : file ? [{ ...parseCorrection(text, s, false), note: text || undefined }] : [];
+    // What someone wrote counts for more than what was read from the photo.
+    const drafts: Fields[] = found.length ? (seen ? [written(found[0], seen)] : found)
+      : file ? [written({ ...parseCorrection(text, s, false), note: text || undefined }, seen)] : [];
+    const hint = !file || !read || found.length ? "" : !seen?.fields.amount ? "I could not read the amount in this photo.\n" : !seen.fields.entry_date ? "I could not read a date, so I put today.\n" : "";
+    const spot = file && (seen?.kind === "payment" ? { proof_file: file } : { bill_file: file });
     for (const [line, f] of drafts.entries()) {
-      const d = await rpc<Draft | null>("tg_draft_new", { p_key: key, p_tg_user: me, p_message: m.message_id, p_line: line, p_media_group: m.media_group_id ?? null });
+      const d = await rpc<Draft | null>("tg_draft_new", { p_key: key, p_tg_user: me, p_message: m.message_id, p_line: line, p_media_group: album });
       if (!d) continue;   // Telegram delivered this message twice
       if (f.payment_mode && f.payment_mode !== "Cash" && !f.bank_account_id && s.banks.length === 1) f.bank_account_id = s.banks[0].id;
-      const full = await set(d.id, { ...f, ...(file ? { bill_file: file } : {}) });
-      const sent = await telegram<{ message_id: number }>(s.token, "sendMessage", { chat_id: m.chat.id, ...card(full, s), reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } });
+      const c = card(await set(d.id, { ...f, ...spot }), s);
+      const sent = await telegram<{ message_id: number }>(s.token, "sendMessage", { chat_id: m.chat.id, ...c, text: hint + c.text, reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } });
       if (sent) await set(d.id, { bot_message_id: sent.message_id });
     }
   } catch (e) {
