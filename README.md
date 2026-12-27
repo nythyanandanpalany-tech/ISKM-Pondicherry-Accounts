@@ -98,9 +98,10 @@ from the server.
   `20260101000007_week_settlement.sql` adds the weekly settlement (cash counts and settled weeks). Run it after the books one.
   `20260101000008_roles.sql` adds users and roles — super admin, main accountant, entry user, full view (below).
   `20260101000009_daily_report.sql` adds the 3:30 AM Telegram report (below); it switches on pg_cron and pg_net.
-  `20260101000012_report_time.sql` lets each workspace choose the report's time, such as 9:00 PM. Run it after the Telegram recording one.
   `20260101000010_chart_logs_main_admin.sql` adds the chart of accounts, the main super admin and the activity log.
-  `20260101000011_telegram_recording.sql` adds recording from the Telegram group (below). Run it last.
+  `20260101000011_telegram_recording.sql` adds recording from the Telegram group (below). Run it after the chart one.
+  `20260101000012_report_time.sql` lets each workspace choose the report's time, such as 9:00 PM. Run it after the Telegram recording one.
+  `20260101000013_api_grants.sql` gives signed-in users access to the tables, which new Supabase projects no longer do by themselves. Run it last.
 - `supabase/tests/` — the policy tests. `npm run test:rls` applies the schema to a scratch database on any PostgreSQL
   you point it at (`PGHOST`/`PGPORT`/`PGUSER`) and asserts that each role can do exactly what it should and nothing
   more — 392 checks, including voucher numbering, the books, the weekly settlement, users and roles, the daily report, recording from Telegram, the chart of accounts, the main super admin and the activity log. No Docker or Supabase account needed. See `supabase/tests/README.md`.
