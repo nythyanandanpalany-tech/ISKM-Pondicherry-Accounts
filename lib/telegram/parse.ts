@@ -27,7 +27,7 @@ const MODES: [RegExp, string][] = [
 ];
 // Everyday words -> a word in the name of the head they belong under, in the temple's chart or the app's starting list.
 const EVERYDAY: [RegExp, RegExp][] = [
-  [/\b(vegetables?|veg|rice|dal|milk|curd|ghee|oil|sugar|grocer(?:y|ies)|provisions?|fruits?|prasadam?|gas cylinder|cylinder)\b/i, /annadanam|vegetable|grocer/i],
+  [/\b(vegetables?|veg|rice|dal|milk|curd|ghee|(?<!indian\s?)oil|sugar|grocer(?:y|ies)|provisions?|fruits?|prasadam?|gas cylinder|cylinder)\b/i, /annadanam|vegetable|grocer/i],
   [/\b(cows?|fodder|hay|cattle|goshala|gaushala)\b/i, /g(au|o)sh?ala/i],
   [/\b(flowers?|garlands?|pooja|puja|deity|deities|incense|agarbatti|camphor|abhishekam?)\b/i, /puja|deity/i],
   [/\b(petrol|diesel|fuel|taxi|cab|auto|bus|train|tickets?|travel\w*|ola|uber|toll|parking)\b/i, /travel/i],
@@ -78,7 +78,7 @@ function takeReference(text: string): { ref?: string; rest: string } {
 
 /** `sure` when it was written as money (₹, Rs, /-), rather than being just a number. */
 function findAmount(text: string): { amount: number; sure: boolean } | null {
-  const marked = [...text.matchAll(new RegExp(String.raw`(?:₹|\b(?:rs\.?|inr|rupees))\s*${N}|(?<![\d.,])${N}\s*(?:/-|/=|₹|rs\b|rupees\b|rupaye\b)`, "gi"))]
+  const marked = [...text.matchAll(new RegExp(String.raw`(?:₹|\b(?:rs\.?|inr|rupees))\s*${N}|(?<![\d.,])${N}\s*(?:/-|/=|(?:₹|rs\b|rupees\b|rupaye\b)(?!\.?\s*\d))`, "gi"))]
     .map((m) => ({ amount: value(m[1] ?? m[3], m[2] ?? m[4]), at: m.index })).filter((m) => m.amount > 0);
   const total = text.match(new RegExp(String.raw`\btotal\b[^\d\n]{0,12}${N}`, "i"));
   if (total && value(total[1], total[2]) > 0) return { amount: value(total[1], total[2]), sure: true };
